@@ -2,6 +2,13 @@
   "nn": "28",
   "slug": "cutin-ticket-index-miss",
   "scene": "delete-proof-then-rewrite",
+  "臂": "插队索引表",
+  "不变量": {
+    "首次合法插队成功": "落现行票，索引非空",
+    "抹索引后再抬仍积压令": "409 CUTIN_INDEX_MISSING，队序不变",
+    "与成功可区分": true,
+    "禁双真相": "不在指令廊写不可变调度字段"
+  },
   "steps": [
     "seed_base_success",
     "delete_proof_row",

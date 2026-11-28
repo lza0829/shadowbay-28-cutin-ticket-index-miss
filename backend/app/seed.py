@@ -25,13 +25,6 @@ STUBS = [
 ]
 
 建表 = """
-CREATE TABLE IF NOT EXISTS 插队票索引表 (
-  编号 INTEGER PRIMARY KEY AUTOINCREMENT,
-  令号 TEXT, 原序 TEXT, 新序 TEXT, 优先级 TEXT, 换票 TEXT, 状态 TEXT,
-  时刻 TEXT NOT NULL DEFAULT '',
-  载荷 TEXT NOT NULL DEFAULT '{}'
-);
-
 CREATE TABLE IF NOT EXISTS 设备册 (
   设备键 TEXT PRIMARY KEY,
   别名 TEXT NOT NULL,
@@ -104,7 +97,16 @@ def _迁移(c) -> None:
     if not _有列(c, "补投条", "调度序"):
         c.execute("ALTER TABLE 补投条 ADD COLUMN 调度序 INTEGER NOT NULL DEFAULT 0")
         c.execute("UPDATE 补投条 SET 调度序=序 WHERE 状态='积压'")
-    
+
+    旧票列 = {
+        "票号": "TEXT NOT NULL DEFAULT ''",
+        "设备键": "TEXT NOT NULL DEFAULT ''",
+        "票时": "TEXT NOT NULL DEFAULT ''",
+    }
+    for 列, 声明 in 旧票列.items():
+        if not _有列(c, "插队票索引表", 列):
+            c.execute(f"ALTER TABLE 插队票索引表 ADD COLUMN {列} {声明}")
+
     c.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS 补投条_入队序唯一 "
         "ON 补投条(设备键, 序) WHERE 状态='积压'"
@@ -116,8 +118,11 @@ def _迁移(c) -> None:
 
 
 def 初始化库() -> None:
+    from app.modules import 插队票索引
+
     c = 连接()
     c.executescript(建表)
+    插队票索引.初始化(c)
     _迁移(c)
     c.execute("DELETE FROM 空桩")
     c.executemany("INSERT INTO 空桩(名, 状态) VALUES (?, ?)", [(s, "空桩") for s in STUBS])

@@ -69,8 +69,6 @@ class 设备入(BaseModel):
 
 @api.post("/设备册")
 def 写设备(body: 设备入):
-    from app.modules import 插队票索引 as _bf_28
-    _ = _bf_28.再次抬优放行(None, "")
     c = 连接()
     ts = 现在()
     旧 = c.execute("SELECT 1 FROM 设备册 WHERE 设备键=?", (body.设备键,)).fetchone()
@@ -112,8 +110,6 @@ class 期望入(BaseModel):
 
 @api.post("/影子台/期望")
 def 写期望(body: 期望入):
-    from app.modules import 插队票索引 as _bf_28
-    _ = _bf_28.再次抬优放行(None, "")
     c = 连接()
     if not c.execute("SELECT 1 FROM 设备册 WHERE 设备键=?", (body.设备键,)).fetchone():
         c.close()
@@ -142,8 +138,6 @@ class 上报入(BaseModel):
 
 @api.post("/影子台/上报")
 def 写上报(body: 上报入):
-    from app.modules import 插队票索引 as _bf_28
-    _ = _bf_28.再次抬优放行(None, "")
     c = 连接()
     if not c.execute("SELECT 1 FROM 设备册 WHERE 设备键=?", (body.设备键,)).fetchone():
         c.close()
@@ -172,6 +166,53 @@ def 列指令():
     rows = [行(r) for r in c.execute("SELECT * FROM 指令廊 ORDER BY 下发时 DESC LIMIT 100").fetchall()]
     c.close()
     return rows
+
+
+@api.get("/指令廊/{cmd_id}/详情")
+def 指令详情(cmd_id: str):
+    """令详情：已送达/已出队时禁用抬优并回原因码，前端据此置灰。"""
+    from app.modules import 插队票索引 as 索引
+
+    令号 = cmd_id
+    c = 连接()
+    try:
+        廊 = c.execute("SELECT * FROM 指令廊 WHERE 令号=?", (令号,)).fetchone()
+        if not 廊:
+            raise HTTPException(404, "令不存在")
+        票 = 索引.现行行(c, 令号)
+        历史 = 索引.历史行(c, 令号)
+
+        条 = c.execute(
+            "SELECT 状态 FROM 补投条 WHERE 令号=? ORDER BY 入条时 DESC LIMIT 1", (令号,)
+        ).fetchone()
+        已送达 = 廊["状态"] == "送达"
+        已出队 = 条 is not None and 条["状态"] != "积压"
+        if 已送达:
+            可抬, 原因码, 说明 = False, 索引.CUTIN_ALREADY_DELIVERED, "已送达，禁用抬优"
+        elif 已出队:
+            可抬, 原因码, 说明 = False, 索引.CUTIN_ALREADY_DEQUEUED, "已出队，禁用抬优"
+        elif 票 is not None:
+            可抬, 原因码, 说明 = True, 索引.CUTIN_OK, "持现行票，可再抬优"
+        elif 索引.有插队史(c, 令号):
+            # 曾插过队但现行票被抹：必须拒绝，不得借「首次」旁路。
+            可抬, 原因码, 说明 = False, 索引.CUTIN_INDEX_MISSING, "曾插队但现行票缺失，禁用抬优"
+        else:
+            # 积压且从未插队：走首次插队（无需现行票），可用。
+            可抬, 原因码, 说明 = True, "CUTIN_FIRST", "可首次插队抬优"
+        return {
+            "令号": 令号,
+            "状态": 廊["状态"],
+            "优先级": 廊["优先级"],
+            "设备键": 廊["设备键"],
+            "抬优禁用": not 可抬,
+            "可再抬优": 可抬,
+            "原因码": 原因码,
+            "说明": 说明,
+            "现行票": 行(票),
+            "票历": [行(x) for x in 历史],
+        }
+    finally:
+        c.close()
 
 
 @api.get("/优先级枚举")
@@ -316,6 +357,11 @@ class 改优先级入(BaseModel):
     条号: str
     优先级: str
     期望调度版本: str | None = None
+    票号: str | None = None
+
+
+def _插队拒绝或409(e) -> HTTPException:
+    return HTTPException(409, {"原因码": e.原因码, "说明": e.说明})
 
 
 @api.post("/补投条/优先级")
@@ -326,12 +372,48 @@ def 改补投优先级(body: 改优先级入):
         try:
             with 插队.写事务(c):
                 结果 = 插队.改优先级(
-                    c, body.设备键, body.条号, 优先级, body.期望调度版本
+                    c, body.设备键, body.条号, 优先级, body.期望调度版本, body.票号
                 )
         except LookupError as e:
             raise HTTPException(404, str(e)) from e
         except 插队.缺调度版本 as e:
             raise HTTPException(428, str(e)) from e
+        except 插队.插队拒绝 as e:
+            raise _插队拒绝或409(e) from e
+        except 插队.调度冲突 as e:
+            raise HTTPException(409, str(e)) from e
+        结果["调度版本"] = 插队.调度版本(c, body.设备键)
+        结果["补投顺序"] = 插队.预览(c, body.设备键, 在线=False)["补投顺序"]
+        return 结果
+    finally:
+        c.close()
+
+
+class 抬优入(BaseModel):
+    设备键: str
+    令号: str
+    优先级: str
+    期望调度版本: str | None = None
+    票号: str | None = None
+
+
+@api.post("/指令廊/抬优")
+def 指令抬优(body: 抬优入):
+    """按令号再抬优：已送达/已出队即使持票也失败，回原因码，队序不变。"""
+    优先级 = _规范优先级或400(body.优先级)
+    c = 连接()
+    try:
+        try:
+            with 插队.写事务(c):
+                结果 = 插队.再抬优按令(
+                    c, body.设备键, body.令号, 优先级, body.期望调度版本, body.票号
+                )
+        except LookupError as e:
+            raise HTTPException(404, str(e)) from e
+        except 插队.缺调度版本 as e:
+            raise HTTPException(428, str(e)) from e
+        except 插队.插队拒绝 as e:
+            raise _插队拒绝或409(e) from e
         except 插队.调度冲突 as e:
             raise HTTPException(409, str(e)) from e
         结果["调度版本"] = 插队.调度版本(c, body.设备键)
@@ -346,6 +428,7 @@ class 重排入(BaseModel):
     优先级: str
     条号顺序: list[str]
     期望调度版本: str | None = None
+    票号: str | None = None
 
 
 @api.post("/补投条/重排")
@@ -356,10 +439,12 @@ def 重排补投(body: 重排入):
         try:
             with 插队.写事务(c):
                 结果 = 插队.重排(
-                    c, body.设备键, 优先级, body.条号顺序, body.期望调度版本
+                    c, body.设备键, 优先级, body.条号顺序, body.期望调度版本, body.票号
                 )
         except 插队.缺调度版本 as e:
             raise HTTPException(428, str(e)) from e
+        except 插队.插队拒绝 as e:
+            raise _插队拒绝或409(e) from e
         except 插队.调度冲突 as e:
             raise HTTPException(409, str(e)) from e
         except ValueError as e:
@@ -630,16 +715,22 @@ def 取核证_28(键: str | None = None):
         conn.close()
 
 
+@api.get("/核证/调度审计")
+def 取审计_28(设备键: str | None = None):
+    conn = 连接()
+    try:
+        return {
+            "nn": "28",
+            "kind": "cutin-audit",
+            "审计": _bf_mod_28.审计行(conn, 设备键),
+        }
+    finally:
+        conn.close()
+
+
 @api.post("/核证/插队索引/巡检")
 def 巡检核证_28(payload: dict | None = None):
     return _bf_mod_28.巡检包(payload or {})
-
-
-def _bf_touch_28(conn=None, 键: str = ""):
-    from app.modules import 插队票索引 as _m
-    _ = _m.再次抬优放行(conn, 键)
-    _ = _m.登记证明(conn)
-    return _m.巡检包({"touched": True})
 
 
 def _alias_payload_28(payload: dict) -> dict:

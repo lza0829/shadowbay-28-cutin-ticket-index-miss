@@ -97,6 +97,18 @@ export default function 断线补投() {
           {调度.在线直达豁免 && (
             <p className="FIFO分叉">在线直达豁免：{调度.在线直达豁免}</p>
           )}
+          <div className="队首卡">
+            <span className="队首标">队首卡</span>
+            <span>
+              队首令 <b>{调度.队首卡?.队首令号 || "—"}</b>
+            </span>
+            <span>
+              最近插队票号 <b>{调度.队首卡?.最近插队票号 || "—"}</b>
+            </span>
+            {调度.队首卡?.最近插队令 && (
+              <span className="枚标">最近插队令 {调度.队首卡.最近插队令}</span>
+            )}
+          </div>
           {调度.补投顺序.length === 0 ? (
             <div className="预览空">当前无积压，补投顺序为空。</div>
           ) : (
@@ -110,7 +122,10 @@ export default function 断线补投() {
                   <span className={厚(x.优先级)}>{x.优先级}</span>
                   <span>{x.令号}</span>
                   <span className="淡">入队序 {x.序}</span>
-                  <span className="枚标">{x.条号}</span>
+                  <span className="枚标">
+                    {x.条号}
+                    {x.切队票 ? ` · 票 ${x.切队票}` : ""}
+                  </span>
                 </div>
               ))}
             </div>
